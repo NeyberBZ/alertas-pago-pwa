@@ -25,6 +25,9 @@ function sonarCampana() {
       (window as unknown as { webkitAudioContext: typeof AudioContext })
         .webkitAudioContext;
     const ctx = new AudioCtx();
+    if (ctx.state === "suspended") {
+      void ctx.resume();
+    }
     const osc = ctx.createOscillator();
     const gain = ctx.createGain();
     osc.type = "sine";
@@ -49,6 +52,15 @@ export default function App() {
   const [cargando, setCargando] = useState<boolean>(false);
   const audioHabilitado = useRef(false);
 
+  async function cargarAlertas() {
+    const { data } = await supabase
+      .from("pagos_digitales_alertas")
+      .select("id, billetera, monto, remitente, texto_raw, creado_en")
+      .order("creado_en", { ascending: false })
+      .limit(30);
+    if (data) setAlertas(data);
+  }
+
   useEffect(() => {
     supabase
       .from("usuarios_pos")
@@ -63,14 +75,7 @@ export default function App() {
         }
       });
 
-    supabase
-      .from("pagos_digitales_alertas")
-      .select("id, billetera, monto, remitente, texto_raw, creado_en")
-      .order("creado_en", { ascending: false })
-      .limit(30)
-      .then(({ data }) => {
-        if (data) setAlertas(data);
-      });
+    void cargarAlertas();
 
     const canal = supabase
       .channel("alertas-pagos-vivo")
@@ -86,9 +91,24 @@ export default function App() {
           if (audioHabilitado.current) sonarCampana();
         },
       )
-      .subscribe();
+      .subscribe((status) => {
+        if (status === "SUBSCRIBED") {
+          void cargarAlertas();
+        }
+      });
+
+    const onVisible = () => {
+      if (document.visibilityState === "visible") {
+        void cargarAlertas();
+      }
+    };
+
+    window.addEventListener("online", cargarAlertas);
+    document.addEventListener("visibilitychange", onVisible);
 
     return () => {
+      window.removeEventListener("online", cargarAlertas);
+      document.removeEventListener("visibilitychange", onVisible);
       void supabase.removeChannel(canal);
     };
   }, []);
@@ -119,31 +139,31 @@ export default function App() {
   }, [vendedoraId]);
 
   async function onActivar() {
-  audioHabilitado.current = true;
-  if (!vendedoraId || cargando) return;
-  setCargando(true);
-  localStorage.setItem("alerta_vendedora_id", vendedoraId);
-  setEstadoPush("Vinculando dispositivo...");
+    audioHabilitado.current = true;
+    if (!vendedoraId || cargando) return;
+    setCargando(true);
+    localStorage.setItem("alerta_vendedora_id", vendedoraId);
+    setEstadoPush("Vinculando dispositivo...");
 
-  try {
-    const res = await activarPushVendedora(vendedoraId);
-    if (res.ok) {
-      setPushActivo(true);
-      setEstadoPush("Notificaciones activas en este celular.");
-    } else {
-      setEstadoPush(res.error || "No se pudo activar.");
+    try {
+      const res = await activarPushVendedora(vendedoraId);
+      if (res.ok) {
+        setPushActivo(true);
+        setEstadoPush("Notificaciones activas en este celular.");
+      } else {
+        setEstadoPush(res.error || "No se pudo activar.");
+      }
+    } catch (err) {
+      console.error("[push] onActivar error:", err);
+      const msg =
+        err instanceof DOMException
+          ? `${err.name}: ${err.message}`
+          : "Error inesperado al activar notificaciones.";
+      setEstadoPush(msg);
+    } finally {
+      setCargando(false);
     }
-  } catch (err) {
-    console.error("[push] onActivar error:", err);
-    const msg =
-      err instanceof DOMException
-        ? `${err.name}: ${err.message}`
-        : "Error inesperado al activar notificaciones.";
-    setEstadoPush(msg);
-  } finally {
-    setCargando(false);
   }
-}
 
   return (
     <main className="min-h-dvh bg-slate-950 text-slate-100 p-4 max-w-md mx-auto space-y-4">
